@@ -11,7 +11,7 @@ from app.application.process_position import monitor_positions
 from app.domain.models import WSOL_MINT, Quote, QuoteStatus
 from app.infrastructure import orm
 from tests.harness import Harness
-from tests.integration.test_shared_entry import run_until_signal
+from tests.integration.test_shared_entry import SlowFx, run_until_signal
 
 
 class ScriptedSells:
@@ -118,6 +118,16 @@ def test_same_entry_and_same_exit_end_with_the_same_pnl_after_a_failed_sale(mark
     with session_factory() as s:
         credits = list(s.scalars(select(orm.PaperLedger).where(orm.PaperLedger.kind == "credit")))
     assert sorted(c.position_id for c in credits) == sorted([rank.id, liq.id])
+
+
+def test_the_sale_does_not_wait_for_the_dollar_reference(market):
+    market.h.worker.fx = SlowFx(market.h.worker.fx, market.h.clock)
+    market.monitor(market.trigger_value)
+    market.execute(market.trigger_value)
+
+    position, attempt = market.position("ranking"), market.exits("ranking")[0]
+    assert position.status == "closed" and position.sol_usd_close is not None
+    assert (attempt.executed_at - attempt.scheduled_at).total_seconds() == 0  # sin los 2 s de la referencia
 
 
 def test_a_different_amount_is_quoted_separately_and_says_why(market):

@@ -99,6 +99,31 @@ def test_each_attempt_records_when_the_signal_appeared_was_due_and_was_quoted(pe
     assert (at["received_at"] - at["requested_at"]).total_seconds() == 4  # compra y venta, 2 s cada una
 
 
+class SlowFx:
+    """La referencia SOL/USD tarda 2 s: no participa de la decisión y no debe demorarla."""
+
+    def __init__(self, inner, clock) -> None:
+        self.inner, self.clock, self.calls = inner, clock, 0
+
+    def sol_usd(self, now):
+        self.calls += 1
+        self.clock.advance(2)
+        return self.inner.sol_usd(now)
+
+
+def test_the_decision_does_not_wait_for_the_dollar_reference(pending, session_factory):
+    harness, _ = pending
+    harness.worker.fx = fx = SlowFx(harness.worker.fx, harness.clock)
+    harness.clock.advance(5)
+    harness.worker.jobs.run_due()
+
+    assert fx.calls == 1
+    for position, attempt in entries(session_factory).values():
+        received = datetime.fromisoformat(attempt.detail["timing"]["received_at"])
+        assert attempt.executed_at.replace(tzinfo=received.tzinfo) == received == position.opened_at.replace(tzinfo=received.tzinfo)
+        assert position.sol_usd_open is not None  # se sigue registrando, solo que después
+
+
 def test_each_session_still_applies_its_own_limits_to_the_shared_quote(pending, session_factory):
     harness, quotes = pending
     with session_factory() as s:

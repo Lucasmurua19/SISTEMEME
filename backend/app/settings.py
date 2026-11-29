@@ -49,6 +49,9 @@ class Settings(BaseSettings):
 
     # --- destino de las órdenes: hoy solo existe la simulación; "manual" y "auto" se rechazan al arrancar
     execution_mode: Literal["paper", "manual", "auto"] = "paper"
+    # Dirección PÚBLICA para medir órdenes de Jupiter sin firmarlas (vacía = apagado). Nunca una clave privada. Es
+    # SecretStr para que, si se pega otra cosa por error, no aparezca en registros ni mensajes.
+    execution_probe_wallet: SecretStr = SecretStr("")
 
     # --- estrategia
     strategy_config_path: str | None = None

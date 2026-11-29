@@ -51,15 +51,19 @@ with ultima as (
   where top10_concentration_pct is not null order by pool, window_index desc
 ), entradas as (
   -- una fila por cotización de entrada: las compartidas por las dos sesiones cuentan una vez
-  select distinct on (quote_id) detail::jsonb -> 'timing' as t,
+  select distinct on (quote_id) detail::jsonb -> 'timing' as t, executed_at,
          jsonb_array_length(detail::jsonb -> 'shared_quote_with') > 0 as compartida
   from paper_attempts where kind = 'entry' and detail::jsonb -> 'timing' is not null order by quote_id, id
 ), tramos as (
   select extract(epoch from (t->>'due_at')::timestamptz - (t->>'signal_at')::timestamptz)::double precision as turno,
          extract(epoch from (t->>'requested_at')::timestamptz - (t->>'due_at')::timestamptz)::double precision as pedido,
          extract(epoch from (t->>'received_at')::timestamptz - (t->>'requested_at')::timestamptz)::double precision as respuesta,
+         extract(epoch from executed_at - (t->>'received_at')::timestamptz)::double precision as decision,
          compartida
   from entradas
+), ordenes as (
+  -- órdenes pedidas sin firmar (medición opcional)
+  select detail::jsonb as d from audit_log where action = 'order_probe'
 ), decisiones as (
   -- una fila por señal y sesión, con el ciclo en que se admitió o rechazó
   select a.detail::jsonb -> 'selection' ->> 'cycle' as ciclo, a.action = 'reserved' as elegida, s.policy,
@@ -97,6 +101,16 @@ with ultima as (
   where r.status in ('open', 'closed') and l.status in ('open', 'closed')
 )
 select json_build_object(
+ 'ordenes', (select json_build_object('pedidas', count(*),
+   'con_transaccion', count(*) filter (where (d->>'has_transaction')::boolean),
+   'sin_respuesta', count(*) filter (where d->>'failure' is not null),
+   'respuesta_mediana_s', round(percentile_cont(0.5) within group (order by (d->>'response_s')::float8)::numeric,1),
+   'bloques_restantes_mediana', percentile_disc(0.5) within group (order by (d->>'blocks_left')::int),
+   'bloques_restantes_minimo', min((d->>'blocks_left')::int),
+   'salida_vs_simulacion', round(percentile_cont(0.5) within group (order by
+     ((d->>'out_amount')::numeric / nullif((d->>'paper_out_amount')::numeric, 0))::float8)::numeric, 4),
+   'errores', (select json_object_agg(codigo, n) from (select d->>'error_code' as codigo, count(*) as n from ordenes
+     where d->>'error_code' is not null group by 1) e)) from ordenes),
  'seleccion', (select json_build_object('ciclos', count(*),
    'orden', count(*) filter (where tipo = 'orden'),
    'misma_eleccion_con_competencia', count(*) filter (where tipo = 'misma_eleccion_con_competencia'),
@@ -120,7 +134,9 @@ select json_build_object(
    'turno_a_pedido', json_build_array(round(percentile_cont(0.5) within group (order by pedido)::numeric,1),
      round(percentile_cont(0.9) within group (order by pedido)::numeric,1)),
    'pedido_a_respuesta', json_build_array(round(percentile_cont(0.5) within group (order by respuesta)::numeric,1),
-     round(percentile_cont(0.9) within group (order by respuesta)::numeric,1))) from tramos),
+     round(percentile_cont(0.9) within group (order by respuesta)::numeric,1)),
+   'respuesta_a_decision', json_build_array(round(percentile_cont(0.5) within group (order by decision)::numeric,1),
+     round(percentile_cont(0.9) within group (order by decision)::numeric,1))) from tramos),
  'minutos', (select round((extract(epoch from now() - min(started_at))/60)::numeric, 1) from paper_sessions),
  'migraciones', (select count(*) from chain_events),
  'latencia', (select json_build_object('mediana', round(percentile_cont(0.5) within group (order by s)::numeric,1),
@@ -298,6 +314,29 @@ def execution_section(b: dict) -> list[str]:
     return out
 
 
+def orders_section(b: dict) -> list[str]:
+    """Órdenes de Jupiter pedidas sin firma: si se pudieron armar, cuánto tardan y con cuánto margen llegan."""
+    orders = b.get("ordenes") or {}
+    if not orders.get("pedidas"):
+        return []
+
+    def value(key: str) -> str:
+        return "—" if orders.get(key) is None else str(orders[key])
+
+    errors = ", ".join(f"código {k}: {v}" for k, v in sorted((orders.get("errores") or {}).items())) or "ninguno"
+    return [
+        "",
+        "## 8. Órdenes sin firma (no se firmó ni se envió nada)",
+        "",
+        f"- Pedidas: {orders['pedidas']}; con transacción armada: {orders['con_transaccion']}; "
+        f"sin respuesta utilizable: {orders['sin_respuesta']}. Errores del proveedor: {errors}.",
+        f"- Respuesta, mediana: {value('respuesta_mediana_s')} s.",
+        f"- Bloques de vigencia al llegar: mediana {value('bloques_restantes_mediana')}, "
+        f"mínimo {value('bloques_restantes_minimo')}.",
+        f"- Salida de la orden / salida simulada, mediana: {value('salida_vs_simulacion')}.",
+    ]
+
+
 def report(s: dict, metrics: dict | None, samples: list[dict]) -> str:
     b, g = s["base"], s["log"]
     lat, act, conc = b.get("latencia") or {}, b.get("activos") or {}, b.get("concentracion") or {}
@@ -388,9 +427,10 @@ def report(s: dict, metrics: dict | None, samples: list[dict]) -> str:
                 ("Señal → turno de cotizar", "senal_a_turno"),
                 ("Turno → pedido de la cotización", "turno_a_pedido"),
                 ("Pedido → cotización recibida", "pedido_a_respuesta"),
+                ("Cotización recibida → decisión", "respuesta_a_decision"),
             )
         ]
-    out += selection_section(b) + execution_section(b)
+    out += selection_section(b) + execution_section(b) + orders_section(b)
     if samples:
         out += ["", "## Evolución", "", "```"] + [line(x) for x in samples] + ["```"]
     out += [

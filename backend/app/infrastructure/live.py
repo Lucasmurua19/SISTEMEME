@@ -7,7 +7,12 @@ import threading
 from collections.abc import Callable
 
 from app.application.ports import Clock, UnitOfWorkFactory
-from app.infrastructure.jupiter_quotes import JupiterClient, JupiterFxProvider, JupiterQuoteProvider
+from app.infrastructure.jupiter_quotes import (
+    JupiterClient,
+    JupiterFxProvider,
+    JupiterOrderPreview,
+    JupiterQuoteProvider,
+)
 from app.infrastructure.solana_market import SolanaMarketSource
 from app.infrastructure.solana_rpc import PumpMigrationSource, SolanaRpcClient
 from app.infrastructure.solana_ws import MigrationLogListener
@@ -42,7 +47,7 @@ def check_ws_url(ws_url: str) -> None:
         )
 
 
-def build_live_sources(settings: Settings, uow: UnitOfWorkFactory, clock: Clock):
+def build_live_sources(settings: Settings, uow: UnitOfWorkFactory, clock: Clock, probe_wallet: str = ""):
     rpc_url = settings.solana_rpc_url.get_secret_value()
     check_rpc_url(rpc_url)
     check_ws_url(settings.solana_ws_url.get_secret_value())
@@ -68,6 +73,10 @@ def build_live_sources(settings: Settings, uow: UnitOfWorkFactory, clock: Clock)
         ata_deposit_lamports=settings.estimated_ata_deposit_lamports,
     )
     fx = JupiterFxProvider(jupiter)
+    probe = {}
+    if probe_wallet:  # comparte el cliente de Jupiter: un solo límite de tasa para cotizaciones y órdenes
+        probe = {"order_preview": JupiterOrderPreview(jupiter, probe_wallet), "block_heights": rpc}
+        log.info("medición de órdenes sin firma activada: no se firma ni se envía nada")
 
     background: list[Callable[[threading.Event], None]] = []
     ws_url = settings.solana_ws_url.get_secret_value()
@@ -87,4 +96,4 @@ def build_live_sources(settings: Settings, uow: UnitOfWorkFactory, clock: Clock)
         background.append(start_listener)
     else:
         log.warning("SOLANA_WS_URL vacía: solo se reconcilia por RPC")
-    return migrations, market, quotes, fx, background
+    return migrations, market, quotes, fx, background, probe

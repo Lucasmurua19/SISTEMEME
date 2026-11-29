@@ -328,7 +328,22 @@ def test_measurement_script_reports_delays_and_shared_execution(pg_uow, pg_engin
     assert delays["senal_a_turno"] == [h.cfg.entry_delay_s] * 2
     # el arnés avanza de a 15 s: el worker llega 10 s después del turno y las cotizaciones de fixtures no tardan
     assert delays["turno_a_pedido"] == [10, 10] and delays["pedido_a_respuesta"] == [0, 0]
+    assert delays["respuesta_a_decision"] == [0, 0] and "| Cotización recibida → decisión | 0.0 s | 0.0 s |" in report
     assert "## 5. Demora de las entradas" in report and "| Turno → pedido de la cotización | 10.0 s | 10.0 s |" in report
+
+    assert data["ordenes"]["pedidas"] == 0 and "## 8." not in report
+    with pg_uow() as u:
+        for blocks, code in ((140, None), (120, None), (None, 1)):
+            detail = {"has_transaction": blocks is not None, "response_s": 0.8, "out_amount": "99",
+                      "paper_out_amount": "100", "blocks_left": blocks, "error_code": code}  # fmt: skip
+            u.audit.log("signal", "1", "order_probe", None, None, detail, NOW)
+    probed, probed_report = measure(script, pg_engine)
+    assert probed["ordenes"] == {
+        "pedidas": 3, "con_transaccion": 2, "sin_respuesta": 0, "respuesta_mediana_s": 0.8,
+        "bloques_restantes_mediana": 120, "bloques_restantes_minimo": 120, "salida_vs_simulacion": 0.99,
+        "errores": {"1": 1},
+    }  # fmt: skip
+    assert "con transacción armada: 2" in probed_report and "código 1: 1" in probed_report
 
     assert data["parejas"] == {"misma_entrada": 1, "cerradas": 1, "mismo_pnl": 1}
     assert data["salidas"]["intentos"] == data["salidas"]["compartidos"] == 2 and data["salidas"]["solos"] is None

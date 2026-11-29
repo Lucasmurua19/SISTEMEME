@@ -19,6 +19,7 @@ from typing import Any
 
 from app.application import health as health_mod
 from app.application.evaluate_pool import evaluate_pools
+from app.application.execution.probe import BlockHeights, OrderPreview, probe_order
 from app.application.ingest_migrations import ingest_migrations, ingest_signature
 from app.application.ports import Clock, FxProvider, MigrationSource, UnitOfWorkFactory
 from app.application.process_position import admit_signals, execute_entry, execute_exit, monitor_positions
@@ -64,7 +65,11 @@ class Worker:
         evaluation_budget_s: float | None = None,
         slow_step_s: float = 15.0,
         skip_terminal_pools: bool = False,
+        order_preview: OrderPreview | None = None,  # medición de órdenes sin firma; apagada si es None
+        block_heights: BlockHeights | None = None,
     ) -> None:
+        self.order_preview = order_preview
+        self.block_heights = block_heights
         self.uow = uow_factory
         self.clock = clock
         self.real_clock = real_clock or SystemClock()
@@ -90,6 +95,7 @@ class Worker:
                 "entry_attempt": self._handle_entry,
                 "exit_attempt": self._handle_exit,
                 "ingest_signature": self._handle_ingest_signature,
+                "order_probe": self._handle_order_probe,
             },
         )
 
@@ -117,6 +123,17 @@ class Worker:
         execute_entry(
             uow_factory=self.uow, quotes=self.quotes, fx=self.fx, clock=self.clock,
             cfg_loader=self.cfg_for, attempt_id=int(payload["attempt_id"]),
+            probe_orders=self.order_preview is not None,
+        )  # fmt: skip
+
+    def _handle_order_probe(self, payload: dict[str, Any]) -> None:
+        if self.order_preview is None or self.block_heights is None:
+            return  # quedó encolado antes de apagar la medición
+        probe_order(
+            uow_factory=self.uow, preview=self.order_preview, blocks=self.block_heights, clock=self.clock,
+            cfg_loader=self.cfg_for, signal_id=int(payload["signal_id"]),
+            paper_out_amount=int(payload["paper_out_amount"]),
+            decided_at=datetime.fromisoformat(str(payload["decided_at"])),
         )  # fmt: skip
 
     def _handle_exit(self, payload: dict[str, Any]) -> None:

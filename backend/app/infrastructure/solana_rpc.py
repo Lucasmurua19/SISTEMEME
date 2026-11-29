@@ -255,6 +255,9 @@ class SolanaRpcClient:
     def get_slot(self) -> int:
         return int(self.call("getSlot", [{"commitment": self.commitment}]))
 
+    def get_block_height(self) -> int:
+        return int(self.call("getBlockHeight", [{"commitment": self.commitment}]))
+
 
 # --------------------------------------------------------------------------- parseo de transacciones
 def _data(ins: dict[str, Any]) -> bytes:

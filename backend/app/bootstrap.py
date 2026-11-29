@@ -8,6 +8,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import base58
+
 from app.application.ports import Clock, UnitOfWorkFactory
 from app.domain.config import StrategyConfig
 from app.infrastructure.clock import ReplayClock, SystemClock
@@ -91,12 +93,33 @@ def check_execution_mode(settings: Settings) -> None:
         )
 
 
+def check_probe_wallet(settings: Settings) -> str:
+    """Dirección pública para medir órdenes sin firma, o ``""``. Los mensajes nunca repiten el valor recibido."""
+    value = settings.execution_probe_wallet.get_secret_value().strip()
+    if not value:
+        return ""
+    if settings.data_mode != "live":
+        raise RuntimeError("EXECUTION_PROBE_WALLET solo tiene sentido con DATA_MODE=live")
+    try:
+        valid = len(base58.b58decode(value)) == 32
+    except ValueError:
+        valid = False
+    if not valid:
+        raise RuntimeError(
+            "EXECUTION_PROBE_WALLET no es una dirección pública de Solana. Si pegaste una clave privada o una frase "
+            "semilla, borrala de la configuración: este sistema no la necesita"
+        )
+    return value
+
+
 def build_worker(settings: Settings) -> tuple[Worker, dict[str, Any]]:
     check_execution_mode(settings)
+    probe_wallet = check_probe_wallet(settings)
     engine = make_engine(settings.database_url)
     uow = uow_factory(make_session_factory(engine))
     cfg = load_strategy(settings)
     extras: dict[str, Any] = {"background": [], "engine": engine}
+    probe: dict[str, Any] = {}
 
     if settings.data_mode == "fixtures":
         clock, library = fixture_clock_and_library(settings, uow)
@@ -106,7 +129,7 @@ def build_worker(settings: Settings) -> tuple[Worker, dict[str, Any]]:
         from app.infrastructure.live import build_live_sources  # import diferido: requiere red y credenciales
 
         clock = SystemClock()
-        migrations, market, quotes, fx, background = build_live_sources(settings, uow, clock)
+        migrations, market, quotes, fx, background, probe = build_live_sources(settings, uow, clock, probe_wallet)
         extras["background"] = background
 
     worker = Worker(
@@ -123,5 +146,6 @@ def build_worker(settings: Settings) -> tuple[Worker, dict[str, Any]]:
         job_claim_ttl_s=settings.job_claim_ttl_s,
         evaluation_budget_s=settings.evaluation_budget_s if settings.data_mode == "live" else None,
         skip_terminal_pools=settings.data_mode == "live",
+        **probe,
     )
     return worker, extras

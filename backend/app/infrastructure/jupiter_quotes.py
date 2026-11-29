@@ -17,6 +17,7 @@ from typing import Any
 
 import httpx
 
+from app.application.execution.probe import ExecutableQuote, PreviewError
 from app.application.ports import FxRate
 from app.domain.models import USDC_MINT, WSOL_MINT, PoolInfo, Quote, QuoteCost, QuoteStatus
 
@@ -61,9 +62,16 @@ class JupiterClient:
                 self._sleep(wait)
             self._last = self._mono()
 
-    def order(self, input_mint: str, output_mint: str, amount: int, slippage_bps: int) -> tuple[str, dict[str, Any] | str]:
-        """Devuelve ``("ok", cuerpo)``, ``("no_route", motivo)`` o ``("error", motivo)``."""
+    def order(
+        self, input_mint: str, output_mint: str, amount: int, slippage_bps: int, *, taker: str | None = None
+    ) -> tuple[str, dict[str, Any] | str]:
+        """Devuelve ``("ok", cuerpo)``, ``("no_route", motivo)`` o ``("error", motivo)``.
+
+        Sin ``taker`` es solo una cotización; con ``taker`` el cuerpo trae además la transacción **sin firmar**.
+        """
         params = {"inputMint": input_mint, "outputMint": output_mint, "amount": str(amount), "slippageBps": str(slippage_bps)}
+        if taker:
+            params["taker"] = taker
         last = "sin respuesta"
         for attempt in range(self._retries + 1):
             self._throttle()
@@ -160,6 +168,34 @@ class JupiterQuoteProvider:
 
     def quote_sell(self, pool: PoolInfo, tokens_in: int, slippage_bps: int, now: datetime) -> Quote:
         return self._quote("sell", pool, tokens_in, slippage_bps, now)
+
+
+class JupiterOrderPreview:
+    """Pide órdenes ejecutables para una billetera pública, solo para medirlas.
+
+    No firma ni envía: no conoce claves ni ``/execute``, y descarta la transacción recibida.
+    """
+
+    def __init__(self, client: JupiterClient, wallet: str) -> None:
+        self._client = client
+        self._wallet = wallet
+
+    def preview(self, mint: str, lamports_in: int, slippage_bps: int) -> ExecutableQuote:
+        kind, body = self._client.order(WSOL_MINT, mint, lamports_in, slippage_bps, taker=self._wallet)
+        if kind != "ok" or not isinstance(body, dict):
+            raise PreviewError(f"{kind}: {body}"[:200])
+        height = _int(body.get("lastValidBlockHeight"))
+        code = body.get("errorCode")
+        message = str(body.get("errorMessage") or "").replace(self._wallet, "<billetera>")
+        return ExecutableQuote(
+            has_transaction=bool(body.get("transaction")),
+            error_code=None if code is None else _int(code),
+            error_message=message[:160] or None,
+            router=str(body.get("router") or "") or None,
+            out_amount=_int(body.get("outAmount")),
+            last_valid_block_height=height or None,
+            expire_at=str(body.get("expireAt") or "") or None,
+        )
 
 
 class JupiterFxProvider:

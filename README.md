@@ -116,6 +116,8 @@ Cada versión fija ventanas, umbrales, montos, costos máximos, caducidades y pe
 - **La firma se guarda antes de enviar.** Solo la cadena la cierra (confirmada, fallida o vencida); mientras tanto se reenvía esa misma transacción y no se prepara otra.
 - Una confirmación que no coincide con la orden pausa las compras y no contabiliza nada. Una venta fallida conserva la posición, reintenta con espera creciente y, agotado el presupuesto, queda en `needs_attention`.
 
+**Medición de órdenes sin firma** (apagada por defecto): con `EXECUTION_PROBE_WALLET=<dirección pública>` y `DATA_MODE=live`, después de cada decisión de entrada simulada se pide a Jupiter una orden para esa billetera, se registra en la auditoría cuánto tardó y cuántos bloques de vigencia le quedaban, y se descarta la transacción. No firma, no envía y no usa claves; un valor que no sea una dirección pública impide el arranque sin mostrarse. La dirección viaja a Jupiter en cada consulta y, sin saldo suficiente, Jupiter devuelve el precio sin armar la transacción. Consume cupo de Jupiter (una consulta por señal). El informe de `scripts/medir_live.py` la resume.
+
 Código en `backend/app/application/execution/` y `backend/app/domain/execution.py`; tablas `execution_*` y `live_*` (migración `0002`). Todavía falta: adaptador real de órdenes, firma aislada, consumidor propio en el worker, valoración de posiciones reales, resolución de `needs_attention`, control de salud de fuentes antes de comprar, API y panel.
 
 ## API
@@ -171,7 +173,7 @@ compose.yaml  .env.example
 ## Verificación realizada y límites conocidos
 
 **Verificado en este entorno**
-- 281 pruebas automáticas: reglas de dominio, flujo completo con fixtures (migración → señal → posición → PnL), API, migraciones (`upgrade`, `check` sin diferencias y `downgrade`), **PostgreSQL real** (tipos `NUMERIC(40,0)`/`JSONB`, enteros u64 exactos, cuatro workers compitiendo por las mismas señales, reclamos con `SKIP LOCKED`) y **transacciones reales de mainnet** capturadas como fixtures (`backend/tests/fixtures/solana_real/`).
+- 288 pruebas automáticas: reglas de dominio, flujo completo con fixtures (migración → señal → posición → PnL), API, migraciones (`upgrade`, `check` sin diferencias y `downgrade`), **PostgreSQL real** (tipos `NUMERIC(40,0)`/`JSONB`, enteros u64 exactos, cuatro workers compitiendo por las mismas señales, reclamos con `SKIP LOCKED`) y **transacciones reales de mainnet** capturadas como fixtures (`backend/tests/fixtures/solana_real/`).
 - Frontend: chequeo de tipos, build de producción y revisión visual con capturas (tema oscuro, claro y 500 px de ancho).
 - **`docker compose up --build` en Windows con Docker 26:** las imágenes se construyen, `migrate` aplica Alembic sobre PostgreSQL 16, y `db`, `api` y `web` quedan `healthy`. La reproducción de fixtures sobre ese PostgreSQL dio el mismo resultado exacto que las pruebas con SQLite.
 - **Modo `live` en solo lectura contra Solana y Jupiter reales** (2026-11-25, RPC público de Solana y Jupiter sin clave, base SQLite descartable). Se siguió una migración real de punta a punta con los adaptadores del sistema: firma → evento de migración → verificación on-chain del pool (cuenta real en PumpSwap, PDA canónica) → snapshots de mercado por ventanas → cotización de compra y de salida en Jupiter. Durante unos 12 minutos el worker detectó 13 migraciones reales por WebSocket y por reconciliación, y registró una evaluación real. Esa prueba encontró y corrigió defectos que las respuestas sintéticas no mostraban:

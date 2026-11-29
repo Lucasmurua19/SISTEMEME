@@ -206,8 +206,12 @@ def execute_entry(
     clock: Clock,
     cfg_loader: ConfigLoader,
     attempt_id: int,
+    probe_orders: bool = False,
 ) -> str:
     """Ejecuta el intento de entrada tras el retraso simulado, con cotizaciones nuevas.
+
+    Con ``probe_orders`` deja encolada, una vez por señal, la medición de una orden sin firma (ver
+    ``execution.probe``); la simulación no depende de su resultado.
 
     Los intentos de la misma señal programados para el mismo instante (uno por sesión) se resuelven juntos: una sola
     cotización, un solo momento de decisión y una sola transacción. Así una diferencia entre sesiones no puede deberse
@@ -236,10 +240,9 @@ def execute_entry(
     requested_at = clock.now()
     buy = _safe_buy(quotes, pool, sig.amount_lamports, cfg.slippage_bps, now)  # red
     sell = _safe_sell(quotes, pool, buy.min_out_amount, cfg.slippage_bps, now) if buy.ok else None  # red
-    received_at = clock.now()
-    fx_rate = _safe_fx(fx, now)  # red
-    decided_at = clock.now()
+    received_at = decided_at = clock.now()
     decision = decide_entry(signal=sig, buy=buy, sell=sell, latest=latest, now=decided_at, cfg=cfg)
+    fx_rate = _safe_fx(fx, now)  # red; después de decidir: solo registra el valor en dólares y no debe demorar
     timing = {
         "signal_at": sig.issued_at.isoformat(),
         "due_at": att.scheduled_at.isoformat(),
@@ -274,6 +277,14 @@ def execute_entry(
                 uow, attempt=item, position=position, signal=sig, pool=pool, latest=latest, cfg=cfg,
                 decision=decision, buy=buy, sell=sell, buy_id=buy_id, sell_id=sell_id, fx_rate=fx_rate,
                 decided_at=decided_at, trace={"timing": timing, "shared_quote_with": shared},
+            )  # fmt: skip
+        if probe_orders and buy.ok:
+            uow.jobs.enqueue(
+                type="order_probe",
+                payload={
+                    "signal_id": sig.id, "paper_out_amount": str(buy.out_amount), "decided_at": decided_at.isoformat()
+                },
+                key=f"order_probe:{sig.id}", run_at=decided_at, now=decided_at, max_attempts=1,
             )  # fmt: skip
         return results[attempt_id]
 
@@ -545,8 +556,8 @@ def execute_exit(
     tolerance = exit_slippage_bps(configs[pos.session_id], att.number)
 
     quote = _safe_sell(quotes, pool, pos.tokens_expected, tolerance, now)  # red
-    fx_rate = _safe_fx(fx, now)  # red
     decided_at = clock.now()
+    fx_rate = _safe_fx(fx, now)  # red; no participa de la decisión
 
     with uow_factory() as uow:
         batch = [row for row in uow.attempts.exit_batch(pool.address, att.scheduled_at) if row[0] in configs]
