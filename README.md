@@ -187,7 +187,7 @@ compose.yaml  .env.example
 
 **No verificado (decílo antes de confiar en ello)**
 - **Los PnL medidos hasta el 2026-11-26 no valen:** se obtuvieron con el precio sin reserva virtual y con reintentos de salida contra la referencia del primer disparo. Ambos defectos se corrigieron después. Una corrida de 1 h con las correcciones confirmó el precio (cotización de venta / precio ≈ 0,98) y mostró una salida con dos reintentos que cerró; falta una corrida larga.
-- **Comparación Ranking / Liquidez:** las cotizaciones de entrada y salida compartidas están probadas solo con pruebas automáticas, sin corrida en vivo (las corridas hasta el 2026-11-27 no las tenían). Medir qué aporta el Ranking requiere ciclos en los que haya menos lugares que señales.
+- **Comparación Ranking / Liquidez:** una corrida de 1 h (2026-11-27) confirmó las cotizaciones compartidas con una sola pareja (mismo PnL); una venta fallida compartida no se vio en vivo. Medir qué aporta el Ranking requiere ciclos en los que haya menos lugares que señales, y en 62 ciclos guardados no hubo ninguno: con `live-v1` las dos sesiones deciden casi siempre lo mismo.
 - **Retraso de ejecución:** entradas y salidas esperan al paso de evaluación del ciclo; con 5 s configurados se midieron medianas de 10 a 15 s.
 - **Concentración de holders:** se vieron valores imposibles (más de 100 %); el filtro necesita revisión.
 - Los umbrales de `live-v1` no están calibrados y los resultados de fixtures son sintéticos: ninguno es evidencia de rentabilidad.
